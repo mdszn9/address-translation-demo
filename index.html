@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Logical → Physical Address Translation (Paging Demo)</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel-2: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #fbbf24;
+    --good: #34d399;
+    --bad: #f87171;
+    --page-color: #60a5fa;
+    --offset-color: #fbbf24;
+    --frame-color: #a78bfa;
+    --border: #475569;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding: 20px;
+  }
+  .container { max-width: 1400px; margin: 0 auto; }
+  h1 {
+    color: var(--accent);
+    margin: 0 0 4px;
+    font-size: 28px;
+  }
+  .subtitle {
+    color: var(--muted);
+    margin-bottom: 20px;
+    font-size: 14px;
+  }
+  .config {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 18px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    font-size: 13px;
+  }
+  .config div { text-align: center; }
+  .config .k { color: var(--muted); display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
+  .config .v { color: var(--accent); font-family: "SF Mono", Menlo, monospace; font-size: 18px; font-weight: 600; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 18px;
+  }
+  @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .panel h2 {
+    margin: 0 0 12px;
+    font-size: 16px;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+
+  /* Program / logical address space */
+  .program {
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 13px;
+  }
+  .prog-row {
+    display: grid;
+    grid-template-columns: 70px 1fr;
+    gap: 8px;
+    padding: 5px 8px;
+    border-left: 3px solid transparent;
+    border-radius: 3px;
+    transition: all 0.25s;
+  }
+  .prog-row.page-even { background: rgba(96, 165, 250, 0.06); }
+  .prog-row.page-odd { background: rgba(96, 165, 250, 0.12); }
+  .prog-row.highlight {
+    background: rgba(251, 191, 36, 0.25);
+    border-left-color: var(--accent-2);
+    transform: translateX(3px);
+  }
+  .prog-addr { color: var(--muted); }
+  .page-divider {
+    height: 0;
+    border-top: 2px dashed var(--page-color);
+    margin: 4px 8px;
+    position: relative;
+  }
+  .page-divider::after {
+    content: attr(data-label);
+    position: absolute;
+    right: 0;
+    top: -10px;
+    background: var(--panel);
+    padding: 0 6px;
+    font-size: 10px;
+    color: var(--page-color);
+    font-family: "SF Mono", Menlo, monospace;
+  }
+
+  /* Page Table */
+  .ptable {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 13px;
+  }
+  .ptable th {
+    background: var(--panel-2);
+    padding: 8px;
+    text-align: center;
+    border: 1px solid var(--border);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+  .ptable td {
+    padding: 10px 8px;
+    text-align: center;
+    border: 1px solid var(--border);
+    transition: all 0.25s;
+  }
+  .ptable tr.highlight td {
+    background: rgba(251, 191, 36, 0.25);
+    color: #fff;
+    font-weight: bold;
+  }
+  .ptable .page-num { color: var(--page-color); font-weight: 600; }
+  .ptable .frame-num { color: var(--frame-color); font-weight: 600; }
+
+  /* Physical memory frames */
+  .memory {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+  .frame {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--panel-2);
+    padding: 6px;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    transition: all 0.3s;
+  }
+  .frame-label {
+    font-size: 10px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 4px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .frame-label .fnum { color: var(--frame-color); font-weight: 700; }
+  .frame-bytes {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 2px;
+  }
+  .byte {
+    background: var(--bg);
+    padding: 4px 2px;
+    text-align: center;
+    border-radius: 2px;
+    font-size: 10px;
+    transition: all 0.3s;
+    position: relative;
+  }
+  .byte.used { color: var(--text); }
+  .byte.empty { color: #475569; }
+  .byte.target {
+    background: var(--accent-2);
+    color: #000;
+    font-weight: 700;
+    transform: scale(1.15);
+    box-shadow: 0 0 12px var(--accent-2);
+    z-index: 2;
+  }
+  .frame.highlight {
+    border-color: var(--accent-2);
+    box-shadow: 0 0 14px rgba(251, 191, 36, 0.4);
+    background: rgba(251, 191, 36, 0.08);
+  }
+
+  /* Translation process panel */
+  .process {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+    margin-top: 18px;
+  }
+  .controls {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .controls label { color: var(--muted); font-size: 13px; }
+  .controls input[type="number"] {
+    width: 80px;
+    padding: 7px 10px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 14px;
+  }
+  .controls input[type="range"] { flex: 0 0 160px; }
+  button {
+    background: var(--accent);
+    color: #000;
+    border: none;
+    padding: 8px 16px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+    transition: all 0.2s;
+  }
+  button:hover { background: #0ea5e9; transform: translateY(-1px); }
+  button.secondary { background: var(--panel-2); color: var(--text); }
+  button.secondary:hover { background: #475569; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+
+  /* Step visualization */
+  .steps {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr auto 1fr;
+    gap: 12px;
+    align-items: stretch;
+    margin-top: 12px;
+  }
+  .step-box {
+    background: var(--bg);
+    border: 2px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    transition: all 0.4s;
+    opacity: 0.35;
+  }
+  .step-box.active {
+    opacity: 1;
+    border-color: var(--accent);
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.2);
+  }
+  .step-box.done { opacity: 0.85; border-color: var(--good); }
+  .step-title {
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 8px;
+  }
+  .arrow {
+    display: flex;
+    align-items: center;
+    font-size: 28px;
+    color: var(--border);
+    transition: color 0.4s;
+  }
+  .arrow.active { color: var(--accent); }
+
+  .bits {
+    display: flex;
+    gap: 2px;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 16px;
+    margin: 6px 0;
+  }
+  .bit {
+    width: 22px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    background: var(--panel-2);
+    font-weight: 600;
+  }
+  .bit.page { background: var(--page-color); color: #000; }
+  .bit.offset { background: var(--offset-color); color: #000; }
+  .bit-labels {
+    display: flex;
+    gap: 2px;
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+  .bit-labels span {
+    width: 22px;
+    text-align: center;
+  }
+  .label-group {
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-weight: 600;
+    display: inline-block;
+    margin-top: 4px;
+  }
+  .label-group.page-g { background: var(--page-color); color: #000; }
+  .label-group.offset-g { background: var(--offset-color); color: #000; }
+  .label-group.frame-g { background: var(--frame-color); color: #000; }
+
+  .formula {
+    background: var(--bg);
+    border-left: 3px solid var(--accent);
+    padding: 10px 14px;
+    margin-top: 14px;
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    border-radius: 4px;
+    color: var(--text);
+  }
+  .formula .k { color: var(--muted); }
+  .formula .page-v { color: var(--page-color); font-weight: 600; }
+  .formula .offset-v { color: var(--offset-color); font-weight: 600; }
+  .formula .frame-v { color: var(--frame-color); font-weight: 600; }
+  .formula .final { color: var(--good); font-weight: 700; font-size: 15px; }
+
+  .legend {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend i {
+    width: 12px; height: 12px; border-radius: 2px; display: inline-block;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Logical → Physical Address Translation</h1>
+  <div class="subtitle">A paging-based virtual memory demonstration for OS Main Memory Management</div>
+
+  <div class="config">
+    <div><span class="k">Page Size</span><span class="v">8 bytes</span></div>
+    <div><span class="k">Logical Space</span><span class="v">32 bytes (4 pages)</span></div>
+    <div><span class="k">Physical Memory</span><span class="v">64 bytes (8 frames)</span></div>
+    <div><span class="k">Address Bits</span><span class="v">5 = 2 (page) + 3 (offset)</span></div>
+  </div>
+
+  <div class="process">
+    <div class="controls">
+      <label for="addrInput">Logical Address:</label>
+      <input type="number" id="addrInput" min="0" max="31" value="14" />
+      <span style="color:var(--muted);font-size:12px">(0–31)</span>
+      <input type="range" id="addrSlider" min="0" max="31" value="14" />
+      <button id="translateBtn">Translate ▶</button>
+      <button id="autoBtn" class="secondary">Auto Demo</button>
+      <button id="resetBtn" class="secondary">Reset</button>
+      <span style="margin-left:auto;color:var(--muted);font-size:12px">Speed:</span>
+      <input type="range" id="speed" min="300" max="2000" value="900" style="flex:0 0 100px" />
+    </div>
+
+    <div class="steps">
+      <div class="step-box" id="step1">
+        <div class="step-title">1. Logical Address</div>
+        <div id="logical-display"></div>
+      </div>
+      <div class="arrow" id="arrow1">→</div>
+      <div class="step-box" id="step2">
+        <div class="step-title">2. Page Table Lookup</div>
+        <div id="lookup-display"></div>
+      </div>
+      <div class="arrow" id="arrow2">→</div>
+      <div class="step-box" id="step3">
+        <div class="step-title">3. Physical Address</div>
+        <div id="physical-display"></div>
+      </div>
+    </div>
+
+    <div class="formula" id="formula">
+      <span class="k">Waiting for translation…</span>
+    </div>
+  </div>
+
+  <div class="grid" style="margin-top:18px">
+    <div class="panel">
+      <h2>Program (Logical View)</h2>
+      <div class="hint">Program sees contiguous logical addresses 0–31</div>
+      <div class="program" id="program"></div>
+      <div class="legend">
+        <span><i style="background:rgba(96,165,250,0.12)"></i>Page boundaries</span>
+        <span><i style="background:rgba(251,191,36,0.35)"></i>Current address</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Page Table</h2>
+      <div class="hint">OS maps each logical page to a physical frame</div>
+      <table class="ptable" id="ptable">
+        <thead><tr><th>Page #</th><th>Frame #</th><th>Valid</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="formula" style="margin-top:12px;font-size:11px">
+        <span class="k">Lookup:</span> frame = PageTable[page]
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Physical Memory (RAM)</h2>
+      <div class="hint">8 frames × 8 bytes = 64 bytes total</div>
+      <div class="memory" id="memory"></div>
+      <div class="legend">
+        <span><i style="background:var(--frame-color)"></i>Frame number</span>
+        <span><i style="background:var(--accent-2)"></i>Translated byte</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:18px;font-size:13px;color:var(--muted)">
+    <h2 style="color:var(--accent-2)">How paging works</h2>
+    <p>A <b>logical (virtual) address</b> generated by the CPU is split into two parts: the high-order bits form a <b>page number (p)</b>, and the low-order bits form an <b>offset (d)</b> within the page. The MMU uses <b>p</b> as an index into the <b>page table</b> to find the corresponding <b>frame number (f)</b> in physical memory. The physical address is then <b>f × page_size + d</b>, or equivalently the bits of <b>f</b> concatenated with <b>d</b>. This lets the OS place the logically-contiguous pages into any free frames in RAM — they do not need to be adjacent.</p>
+  </div>
+</div>
+
+<script>
+  // ---------- Configuration ----------
+  const PAGE_SIZE = 8;            // bytes per page/frame
+  const NUM_PAGES = 4;            // logical pages
+  const NUM_FRAMES = 8;           // physical frames
+  const OFFSET_BITS = 3;          // log2(PAGE_SIZE)
+  const PAGE_BITS = 2;            // log2(NUM_PAGES)
+  const TOTAL_BITS = OFFSET_BITS + PAGE_BITS;
+
+  // Page table: logical page -> physical frame (intentionally non-contiguous)
+  const pageTable = [5, 2, 7, 0];
+
+  // Program contents at each logical address
+  const program = [
+    "MOV R1, #10", "ADD R1, R2", "STORE R1, X", "LOAD  R3, Y",
+    "CMP R3, #0",  "JMP LOOP",    "SUB R1, #1",  "INC R2",
+    "X: .data 42", "Y: .data 17", "Z: .data 99", "W: .data 5 ",
+    ".data 'A'",   ".data 'B'",   ".data 'C'",   ".data 'D'",
+    "PUSH R1",     "PUSH R2",     "CALL fn",     "RET",
+    "stack[0]",    "stack[1]",    "stack[2]",    "stack[3]",
+    "heap alloc",  "heap free",   "gc mark",     "gc sweep",
+    "TMP: 0xFF",   "TMP: 0x00",   "TMP: 0xAA",   "TMP: 0x55",
+  ];
+
+  // Build the byte-level physical memory layout.
+  const memoryBytes = new Array(NUM_FRAMES * PAGE_SIZE).fill(null);
+  for (let p = 0; p < NUM_PAGES; p++) {
+    const f = pageTable[p];
+    for (let d = 0; d < PAGE_SIZE; d++) {
+      memoryBytes[f * PAGE_SIZE + d] = {
+        page: p,
+        offset: d,
+        value: program[p * PAGE_SIZE + d].slice(0, 10),
+      };
+    }
+  }
+
+  // ---------- Rendering ----------
+  const progEl = document.getElementById("program");
+  function renderProgram() {
+    progEl.innerHTML = "";
+    for (let addr = 0; addr < NUM_PAGES * PAGE_SIZE; addr++) {
+      const page = Math.floor(addr / PAGE_SIZE);
+      if (addr > 0 && addr % PAGE_SIZE === 0) {
+        const div = document.createElement("div");
+        div.className = "page-divider";
+        div.dataset.label = `page ${page} starts`;
+        progEl.appendChild(div);
+      }
+      const row = document.createElement("div");
+      row.className = `prog-row ${page % 2 === 0 ? "page-even" : "page-odd"}`;
+      row.dataset.addr = addr;
+      row.innerHTML = `<span class="prog-addr">${addr.toString().padStart(2,"0")} (p${page}, d${addr % PAGE_SIZE})</span><span>${program[addr]}</span>`;
+      progEl.appendChild(row);
+    }
+  }
+
+  const pTableBody = document.querySelector("#ptable tbody");
+  function renderPageTable() {
+    pTableBody.innerHTML = "";
+    pageTable.forEach((f, p) => {
+      const tr = document.createElement("tr");
+      tr.dataset.page = p;
+      tr.innerHTML = `<td class="page-num">${p}</td><td class="frame-num">${f}</td><td style="color:var(--good)">✓</td>`;
+      pTableBody.appendChild(tr);
+    });
+  }
+
+  const memEl = document.getElementById("memory");
+  function renderMemory() {
+    memEl.innerHTML = "";
+    for (let f = 0; f < NUM_FRAMES; f++) {
+      const frame = document.createElement("div");
+      frame.className = "frame";
+      frame.dataset.frame = f;
+      const owner = pageTable.indexOf(f);
+      const header = document.createElement("div");
+      header.className = "frame-label";
+      header.innerHTML = `<span>Frame <span class="fnum">${f}</span></span><span>${owner >= 0 ? `page ${owner}` : "free"}</span>`;
+      frame.appendChild(header);
+      const bytes = document.createElement("div");
+      bytes.className = "frame-bytes";
+      for (let d = 0; d < PAGE_SIZE; d++) {
+        const addr = f * PAGE_SIZE + d;
+        const b = memoryBytes[addr];
+        const span = document.createElement("div");
+        span.className = "byte " + (b ? "used" : "empty");
+        span.dataset.physAddr = addr;
+        span.textContent = b ? b.value.slice(0, 6) : "·";
+        span.title = b ? `Phys ${addr}: page ${b.page}, offset ${b.offset}` : `Free byte ${addr}`;
+        bytes.appendChild(span);
+      }
+      frame.appendChild(bytes);
+      memEl.appendChild(frame);
+    }
+  }
+
+  renderProgram();
+  renderPageTable();
+  renderMemory();
+
+  // ---------- Translation animation ----------
+  const addrInput = document.getElementById("addrInput");
+  const slider = document.getElementById("addrSlider");
+  const translateBtn = document.getElementById("translateBtn");
+  const autoBtn = document.getElementById("autoBtn");
+  const resetBtn = document.getElementById("resetBtn");
+  const speedEl = document.getElementById("speed");
+  const logicalDisp = document.getElementById("logical-display");
+  const lookupDisp = document.getElementById("lookup-display");
+  const physicalDisp = document.getElementById("physical-display");
+  const formulaEl = document.getElementById("formula");
+  const step1 = document.getElementById("step1");
+  const step2 = document.getElementById("step2");
+  const step3 = document.getElementById("step3");
+  const arrow1 = document.getElementById("arrow1");
+  const arrow2 = document.getElementById("arrow2");
+
+  addrInput.addEventListener("input", () => { slider.value = addrInput.value; });
+  slider.addEventListener("input", () => { addrInput.value = slider.value; });
+
+  function clearHighlights() {
+    document.querySelectorAll(".prog-row").forEach(r => r.classList.remove("highlight"));
+    document.querySelectorAll("#ptable tr").forEach(r => r.classList.remove("highlight"));
+    document.querySelectorAll(".frame").forEach(r => r.classList.remove("highlight"));
+    document.querySelectorAll(".byte").forEach(b => b.classList.remove("target"));
+    [step1, step2, step3].forEach(s => s.classList.remove("active", "done"));
+    [arrow1, arrow2].forEach(a => a.classList.remove("active"));
+  }
+
+  function reset() {
+    clearHighlights();
+    logicalDisp.innerHTML = "";
+    lookupDisp.innerHTML = "";
+    physicalDisp.innerHTML = "";
+    formulaEl.innerHTML = '<span class="k">Waiting for translation…</span>';
+  }
+
+  function toBits(n, w) { return n.toString(2).padStart(w, "0"); }
+
+  function wait(ms) { return new Promise(res => setTimeout(res, ms)); }
+
+  async function translate(addr) {
+    clearHighlights();
+    const delay = parseInt(speedEl.value, 10);
+
+    if (addr < 0 || addr >= NUM_PAGES * PAGE_SIZE) {
+      formulaEl.innerHTML = `<span style="color:var(--bad)">Address ${addr} is outside logical space (0–${NUM_PAGES*PAGE_SIZE-1}) → PAGE FAULT / SEGFAULT</span>`;
+      return;
+    }
+
+    const page = Math.floor(addr / PAGE_SIZE);
+    const offset = addr % PAGE_SIZE;
+    const frame = pageTable[page];
+    const physical = frame * PAGE_SIZE + offset;
+    const addrBits = toBits(addr, TOTAL_BITS);
+    const pageBits = addrBits.slice(0, PAGE_BITS);
+    const offsetBits = addrBits.slice(PAGE_BITS);
+    const frameBits = toBits(frame, 3);
+    const physBits = frameBits + offsetBits;
+
+    // Step 1: logical address
+    step1.classList.add("active");
+    logicalDisp.innerHTML = `
+      <div style="font-family:monospace;font-size:20px">
+        <span style="color:var(--accent);font-weight:600">addr = ${addr}</span>
+      </div>
+      <div class="bits">
+        ${addrBits.split("").map((b, i) =>
+          `<div class="bit ${i < PAGE_BITS ? "page" : "offset"}">${b}</div>`
+        ).join("")}
+      </div>
+      <div>
+        <span class="label-group page-g">page = ${page}</span>
+        <span class="label-group offset-g">offset = ${offset}</span>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">
+        high ${PAGE_BITS} bits = page,<br>low ${OFFSET_BITS} bits = offset
+      </div>`;
+    document.querySelector(`.prog-row[data-addr="${addr}"]`)?.classList.add("highlight");
+    await wait(delay);
+
+    // Step 2: page table lookup
+    step1.classList.remove("active"); step1.classList.add("done");
+    arrow1.classList.add("active");
+    step2.classList.add("active");
+    lookupDisp.innerHTML = `
+      <div style="font-family:monospace">
+        <span class="label-group page-g">page ${page}</span> &nbsp;→&nbsp;
+        <span class="label-group frame-g">frame ${frame}</span>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">
+        PageTable[<span style="color:var(--page-color)">${page}</span>] = <span style="color:var(--frame-color)">${frame}</span>
+      </div>`;
+    document.querySelector(`#ptable tr[data-page="${page}"]`)?.classList.add("highlight");
+    await wait(delay);
+
+    // Step 3: compute physical address
+    step2.classList.remove("active"); step2.classList.add("done");
+    arrow2.classList.add("active");
+    step3.classList.add("active");
+    physicalDisp.innerHTML = `
+      <div style="font-family:monospace;font-size:18px">
+        <span style="color:var(--good);font-weight:700">phys = ${physical}</span>
+      </div>
+      <div class="bits">
+        ${physBits.split("").map((b, i) =>
+          `<div class="bit ${i < 3 ? "" : "offset"}" style="${i<3?'background:var(--frame-color);color:#000':''}">${b}</div>`
+        ).join("")}
+      </div>
+      <div>
+        <span class="label-group frame-g">frame = ${frame}</span>
+        <span class="label-group offset-g">offset = ${offset}</span>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">
+        phys = frame × page_size + offset<br>= ${frame} × ${PAGE_SIZE} + ${offset} = <b style="color:var(--good)">${physical}</b>
+      </div>`;
+    document.querySelector(`.frame[data-frame="${frame}"]`)?.classList.add("highlight");
+    const targetByte = document.querySelector(`.byte[data-phys-addr="${physical}"]`);
+    if (targetByte) targetByte.classList.add("target");
+
+    formulaEl.innerHTML = `
+      <div><span class="k">Logical address</span> = <b>${addr}</b> (binary <code>${addrBits}</code>)</div>
+      <div><span class="k">Split</span>: page p = <span class="page-v">${page}</span> (bits <code>${pageBits}</code>), offset d = <span class="offset-v">${offset}</span> (bits <code>${offsetBits}</code>)</div>
+      <div><span class="k">Lookup</span>: PageTable[<span class="page-v">${page}</span>] = frame f = <span class="frame-v">${frame}</span></div>
+      <div><span class="k">Combine</span>: physical = f × page_size + d = <span class="frame-v">${frame}</span> × ${PAGE_SIZE} + <span class="offset-v">${offset}</span> = <span class="final">${physical}</span></div>
+      <div style="margin-top:6px"><span class="k">In binary</span>: <code>${frameBits}</code> | <code>${offsetBits}</code> = <code style="color:var(--good)">${physBits}</code> = <b style="color:var(--good)">${physical}</b></div>`;
+    step3.classList.add("done");
+  }
+
+  translateBtn.addEventListener("click", () => translate(parseInt(addrInput.value, 10)));
+  resetBtn.addEventListener("click", reset);
+
+  let autoRunning = false;
+  autoBtn.addEventListener("click", async () => {
+    if (autoRunning) { autoRunning = false; autoBtn.textContent = "Auto Demo"; return; }
+    autoRunning = true;
+    autoBtn.textContent = "Stop";
+    const samples = [0, 3, 7, 8, 14, 18, 23, 27, 31];
+    for (const a of samples) {
+      if (!autoRunning) break;
+      addrInput.value = a; slider.value = a;
+      await translate(a);
+      await wait(parseInt(speedEl.value, 10) * 1.2);
+    }
+    autoRunning = false;
+    autoBtn.textContent = "Auto Demo";
+  });
+
+  // Initial render of the first example
+  translate(parseInt(addrInput.value, 10));
+</script>
+</body>
+</html>
